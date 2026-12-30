@@ -37,6 +37,12 @@ fn work(job: impl FnOnce() + Send + 'static, cx: &mut App) {
     .detach();
 }
 
+/// Whether the switch is offered: not in the Microsoft Store edition (the user's decision of 2026-12-30, for Store certification).
+/// There the entry would need the package's own Explorer menu extension rather than keys under HKCU\Software\Classes.
+pub(crate) fn offered() -> bool {
+    !rf_win::package::is_packaged()
+}
+
 pub(crate) fn row(p: &Palette, cx: &mut App) -> AnyElement {
     let known = *ON.lock();
     if known.is_none() {

@@ -162,6 +162,8 @@ windows = { version = "0.62", features = [
     # our own toasts (Ferry's questions and arrivals: rf-win toast_post.rs)
     "Data_Xml_Dom",
     "ApplicationModel",
+    # the Store edition's start at sign-in through its package's startup task (rf-win package.rs started_by_startup_task)
+    "ApplicationModel_Activation",
     # the share sheet for our windows (rf-win share.rs, issue 48)
     "ApplicationModel_DataTransfer",
     "Storage_Search",

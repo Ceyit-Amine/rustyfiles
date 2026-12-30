@@ -473,6 +473,9 @@ pub mod admin_helper {
     use gpui::{App, SharedString};
 
     pub const OFFERED: bool = false;
+    pub fn offered() -> bool {
+        false
+    }
     pub static ON: AtomicBool = AtomicBool::new(false);
     pub static WOULD_HELP: AtomicBool = AtomicBool::new(false);
     pub static OUTDATED: AtomicBool = AtomicBool::new(false);

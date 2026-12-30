@@ -9969,12 +9969,14 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     #[cfg(windows)]
     out.push(crate::taskbar_pin::row(p, cx));
     #[cfg(windows)]
-    out.push(crate::explorer_entry::row(p, cx));
+    if crate::explorer_entry::offered() {
+        out.push(crate::explorer_entry::row(p, cx));
+    }
     // The one switch for the jobs that need administrator rights (off by default; crate::admin_helper): Windows asks once when it is
     // turned on, and again when it is turned off (the helper and its task are removed then). Shown once a feature uses it
     // (`admin_helper::OFFERED`), or in a debug build, or when it is on already.
     part_at(out.len(), Sub::Admin);
-    if crate::admin_helper::OFFERED || cfg!(debug_assertions) || crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::admin_helper::offered() || (cfg!(debug_assertions) && !rf_win::package::is_packaged()) || crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed) {
         let on = crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed);
         let busy = crate::admin_helper::busy();
         let mut row = div().child(card(
@@ -12590,7 +12592,7 @@ mod no_value_hides_tests {
     }
 
     /// rustyfiles and Windows (M14): its three pages' parts in `advanced`. The shell switch is made only for an installed copy with
-    /// the guard and not in the Store edition (`Hidden::Edition`), and the warning about another folder handler only while one is
+    /// the guard and not in the Store edition, nor Explorer's folder-menu entry there (`Hidden::Edition`), and the warning about another folder handler only while one is
     /// registered (`Hidden::Data`); every other row is made whatever the settings say.
     #[test]
     fn the_windows_pages_leave_no_row_out_by_a_value() {
@@ -12598,7 +12600,7 @@ mod no_value_hides_tests {
         for sub in ["WindowsExplorer", "WindowsStartup", "WindowsDialogs"] {
             for part in parts_of(body, sub) {
                 for found in value_hidden_rows(part) {
-                    assert!(["Some(guard) =", "Some(other) ="].iter().any(|ok| found.contains(ok)), "{sub}: {found}");
+                    assert!(["Some(guard) =", "Some(other) =", "explorer_entry::offered()"].iter().any(|ok| found.contains(ok)), "{sub}: {found}");
                 }
             }
         }

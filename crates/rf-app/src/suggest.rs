@@ -584,7 +584,7 @@ impl Item {
         match self {
             Item::FileManager => !n.can_go_away || n.file_manager,
             Item::Dialogs => n.has_dialog_dll || n.dialogs,
-            Item::Admin => crate::admin_helper::OFFERED || n.admin,
+            Item::Admin => crate::admin_helper::offered() || n.admin,
             _ => true,
         }
     }

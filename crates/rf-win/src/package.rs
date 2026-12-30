@@ -111,6 +111,19 @@ pub fn sync_uninstall_check(needed: bool) {
     }
 }
 
+/// Whether Windows started this process through the package's startup task (the Microsoft Store edition's start with Windows,
+/// `dialogs::STARTUP_TASK_ID`). That start passes no argument, so the start at sign-in is known from the activation instead of
+/// `--background`. Asked once.
+pub fn started_by_startup_task() -> bool {
+    static ONCE: OnceLock<bool> = OnceLock::new();
+    *ONCE.get_or_init(|| {
+        is_packaged()
+            && windows::ApplicationModel::AppInstance::GetActivatedEventArgs()
+                .and_then(|a| a.Kind())
+                .is_ok_and(|k| k == windows::ApplicationModel::Activation::ActivationKind::StartupTask)
+    })
+}
+
 /// [`full_name`] is some: asked once, a process does not change package.
 pub fn is_packaged() -> bool {
     static PACKAGED: OnceLock<bool> = OnceLock::new();

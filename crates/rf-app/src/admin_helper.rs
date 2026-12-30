@@ -16,6 +16,13 @@ use crate::t;
 /// reads a hard disk's file table through the helper (#1155).
 pub const OFFERED: bool = true;
 
+/// Whether the switch can be turned on here: never in the Microsoft Store edition. Its helper is a copy in Program Files with an
+/// elevated scheduled task, which an MSIX uninstall cannot take away when its prompt is declined; Store certification (report of
+/// 2026-12-30, policy 10.6.3) asked about exactly that. The Store edition does without it (Disk usage walks the folders instead).
+pub fn offered() -> bool {
+    OFFERED && !rf_win::package::is_packaged()
+}
+
 /// Whether the helper's task is there for this user.
 pub static ON: AtomicBool = AtomicBool::new(false);
 
@@ -139,7 +146,7 @@ pub fn fast_tree(root: &std::path::Path, cancel: &AtomicBool, progress: &rf_win:
     use rf_win::mft::{Name, Record, Table};
     if !ON.load(Ordering::Relaxed) {
         // (on the scan's thread: the same question the walk would have asked the helper first)
-        if rf_win::diskusage::mft_volume(root).is_some() {
+        if offered() && rf_win::diskusage::mft_volume(root).is_some() {
             WOULD_HELP.store(true, Ordering::Relaxed);
         }
         return None;
@@ -325,6 +332,10 @@ pub fn usb_resume(device_id: &str) -> Result<(), String> {
 
 /// Turns the switch: `on` is what the user asked for.
 pub fn toggle(on: bool, cx: &mut App) {
+    // (the Store edition only ever turns it off: one set up by the GitHub edition can still be removed from here)
+    if on && !offered() {
+        return;
+    }
     if BUSY.swap(true, Ordering::Relaxed) {
         return;
     }

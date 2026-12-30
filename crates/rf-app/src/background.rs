@@ -27,6 +27,22 @@ const NOTIFY_AFTER: Duration = Duration::from_secs(10);
 /// only greets it (`search_pipe::START_MSG`, which opens nothing).
 pub const START_ARG: &str = "--background";
 
+/// This process is the start at sign-in: [`START_ARG`], or in the Microsoft Store edition its package's startup task, which passes no
+/// argument (`rf_win::package::started_by_startup_task`).
+pub fn started_at_sign_in() -> bool {
+    if std::env::args().nth(1).as_deref() == Some(START_ARG) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        rf_win::package::started_by_startup_task()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::Relaxed)
 }

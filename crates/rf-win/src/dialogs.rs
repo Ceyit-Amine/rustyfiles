@@ -77,9 +77,49 @@ pub fn pick(owner: HWND, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "rustyfiles";
 
-/// Whether the app starts with Windows (HKCU Run entry, no admin rights needed).
+/// Whether the app starts with Windows (HKCU Run entry, no admin rights needed; in the Microsoft Store edition the package's own
+/// startup task, [`package_startup_task`]).
 pub fn starts_with_windows() -> bool {
+    if crate::package::is_packaged() {
+        return package_startup_task().and_then(|t| t.State()).is_ok_and(|s| startup_task_on(s.0));
+    }
     starts_with_windows_as(RUN_VALUE)
+}
+
+/// The startup task the Microsoft Store edition's manifest declares (packaging/msix/AppxManifest.xml, `windows.startupTask`).
+///
+/// WHY the package's own task there, and the Run value and sign-in task elsewhere (the user's decision of 2026-12-30, for Store
+/// certification): Windows removes a package's startup task with the package, so nothing is left after an uninstall and the user sees
+/// and controls it in Settings › Apps › Startup. It starts with Windows' start-up list, about 20 s after Explorer, so the Dock comes
+/// later there than in the GitHub edition, which keeps the sign-in task for that.
+pub const STARTUP_TASK_ID: &str = "rustyfilesStartup";
+
+fn package_startup_task() -> windows::core::Result<windows::ApplicationModel::StartupTask> {
+    windows::ApplicationModel::StartupTask::GetAsync(&windows::core::HSTRING::from(STARTUP_TASK_ID))?.join()
+}
+
+/// Enabled (2) or enabled by a policy (4) of `StartupTaskState`. Pure.
+fn startup_task_on(state: i32) -> bool {
+    state == 2 || state == 4
+}
+
+/// Turns the package's startup task on or off. On can be refused: a task the user turned off in Task Manager or Settings stays off
+/// until the user turns it on there (Windows' rule), which comes back as an error to show.
+fn set_package_startup_task(on: bool) -> windows::core::Result<()> {
+    let task = package_startup_task()?;
+    if !on {
+        task.Disable()?;
+        return Ok(());
+    }
+    let state = task.RequestEnableAsync()?.join()?;
+    if startup_task_on(state.0) {
+        Ok(())
+    } else {
+        Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_ACCESSDENIED,
+            "Windows keeps it off: turn rustyfiles on in Settings > Apps > Startup",
+        ))
+    }
 }
 
 /// [`starts_with_windows`] for another program of the bundle (Run value `name`).
@@ -95,6 +135,12 @@ pub fn starts_with_windows_as(name: &str) -> bool {
 /// the later start only greets the running app and opens nothing, so the Run value costs one short process and keeps the app
 /// starting if the task cannot be made or is removed.
 pub fn set_start_with_windows(exe: &Path, on: bool) -> windows::core::Result<()> {
+    if crate::package::is_packaged() {
+        // (and what an earlier Store build made goes: its Run value and sign-in task named the launcher outside the package)
+        let _ = set_start_with_windows_as(RUN_VALUE, exe, &["--background"], false);
+        let _ = set_sign_in_task(exe, false);
+        return set_package_startup_task(on);
+    }
     let run = set_start_with_windows_as(RUN_VALUE, exe, &["--background"], on);
     // The task is dealt with even when the Run value could not be written or removed: with "off" and an early return here the task
     // stayed, and nothing in Settings or in Task Manager's Startup apps shows a task, so the app kept starting at sign-in with every
@@ -188,6 +234,10 @@ pub fn set_sign_in_task(exe: &Path, on: bool) -> std::io::Result<()> {
 /// switch showed "on" all the time. Asks and makes through `schtasks.exe`: not for the interface thread.
 pub fn repair_sign_in_task(exe: &Path) {
     use std::os::windows::process::CommandExt;
+    // (the Store edition starts through its package's startup task, which Windows looks after)
+    if crate::package::is_packaged() {
+        return;
+    }
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let run = windows_registry::CURRENT_USER.open(RUN_KEY).and_then(|k| k.get_string(RUN_VALUE)).unwrap_or_default();
     if !starts_exe(&run, exe) {

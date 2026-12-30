@@ -121,6 +121,9 @@ impl BinSettingsStore for SystemBinSettings {
         }
         if let Some(confirm) = changes.confirm_delete {
             anyhow::ensure!(!confirm_forced_by_policy(), "the delete confirmation is set by a policy");
+            // (Windows keeps it in Explorer's ShellState value, a key the Microsoft Store edition's manifest does not let reach the real
+            // registry: written from the package it would land in a private copy, so that edition does not offer it)
+            anyhow::ensure!(!crate::package::is_packaged(), "the delete confirmation is not set from the Store edition");
             let mut ss = SHELLSTATEA::default();
             if !confirm {
                 ss._bitfield1 |= NO_CONFIRM_BIT;

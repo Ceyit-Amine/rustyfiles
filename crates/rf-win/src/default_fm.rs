@@ -157,6 +157,11 @@ const SESSION_INFO: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\
 /// comes back only with a new Explorer, so this is asked again from time to time while we are the default file manager. Nothing has to
 /// be put back: the next Explorer writes its own.
 pub fn take_taskbar_icon() -> bool {
+    // (not the Microsoft Store edition: the key is not one the package's manifest lets reach the real registry, Store certification
+    // 2026-12-30; there the taskbar icon keeps opening File Explorer)
+    if crate::package::is_packaged() {
+        return false;
+    }
     let mut session = 0u32;
     // SAFETY: `session` is a valid out-pointer.
     let known = unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut session) }.is_ok();

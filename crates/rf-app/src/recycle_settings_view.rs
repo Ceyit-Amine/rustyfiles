@@ -271,6 +271,8 @@ impl Render for BinSettingsDialog {
             }
             let confirm = edit.confirm_delete;
             let locked = now.confirm_locked;
+            // (not in the Microsoft Store edition: Windows keeps the setting in a key its package cannot write: rf_win::recycle_settings)
+            if !rf_win::package::is_packaged() {
             body = body.child(
                 h_flex()
                     .id("bin-confirm")
@@ -299,6 +301,7 @@ impl Render for BinSettingsDialog {
                         cx.notify();
                     })),
             );
+            }
         } else if let Some(e) = &self.error {
             body = body.child(div().text_sm().text_color(p.danger).child(e.clone()));
         } else {

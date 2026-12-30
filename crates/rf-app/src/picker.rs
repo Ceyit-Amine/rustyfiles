@@ -123,7 +123,13 @@ pub fn begin(pipe: String, cx: &mut App) {
         return;
     }
     let task = cx.background_spawn(async move {
-        let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&pipe)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        // the pipe's owner (the app that asked for the dialog) may learn who we are, but may not act as us
+        // (SECURITY_SQOS_PRESENT with SECURITY_IDENTIFICATION; std sets the first)
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::security_qos_flags(&mut options, 0x0001_0000);
+        let mut f = options.open(&pipe)?;
         let req: Request = read_msg(&mut f)?;
         Ok::<_, std::io::Error>((f, req))
     });

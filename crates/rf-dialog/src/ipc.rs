@@ -58,20 +58,78 @@ impl Drop for Handle {
     }
 }
 
+/// A security descriptor for the pipe that lets only this user's processes and the system open it
+/// (`D:P(A;;GA;;;SY)(A;;GA;;;<the user's SID>)`). `None` when it cannot be made: the pipe then has Windows' default, as before.
+struct PipeAccess {
+    attributes: windows::Win32::Security::SECURITY_ATTRIBUTES,
+    descriptor: windows::Win32::Security::PSECURITY_DESCRIPTOR,
+}
+
+impl PipeAccess {
+    fn for_this_user() -> Option<PipeAccess> {
+        use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+            let token = Handle(token);
+            let mut buf = vec![0u64; 64];
+            let mut len = 0u32;
+            GetTokenInformation(token.0, TokenUser, Some(buf.as_mut_ptr().cast()), (buf.len() * 8) as u32, &mut len).ok()?;
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut sid = windows::core::PWSTR::null();
+            ConvertSidToStringSidW(user.User.Sid, &mut sid).ok()?;
+            let sid_text = sid.to_string().ok();
+            let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(sid.0.cast())));
+            let sddl = HSTRING::from(format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", sid_text?));
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut descriptor, None).ok()?;
+            Some(PipeAccess {
+                attributes: SECURITY_ATTRIBUTES {
+                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: descriptor.0,
+                    bInheritHandle: false.into(),
+                },
+                descriptor,
+            })
+        }
+    }
+}
+
+impl Drop for PipeAccess {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW, to be freed with LocalFree
+        unsafe {
+            let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(self.descriptor.0)));
+        }
+    }
+}
+
 /// Waits for `event` while dispatching the thread's messages. `false` on timeout or WM_QUIT.
 fn pump_until(event: HANDLE, timeout: Option<Duration>) -> bool {
+    pump_until_or(event, None, timeout)
+}
+
+/// [`pump_until`], also `false` as soon as `gone` (a process handle) is signalled: the program that was to connect has ended.
+fn pump_until_or(event: HANDLE, gone: Option<HANDLE>, timeout: Option<Duration>) -> bool {
     let start = Instant::now();
+    let handles: Vec<HANDLE> = std::iter::once(event).chain(gone).collect();
+    let messages = WAIT_OBJECT_0.0 + handles.len() as u32;
     loop {
         let left = timeout.map(|t| t.saturating_sub(start.elapsed()));
         if left == Some(Duration::ZERO) {
             return false;
         }
         let ms = left.map_or(u32::MAX, |l| l.as_millis().min(u32::MAX as u128 - 1) as u32);
-        let r = unsafe { MsgWaitForMultipleObjectsEx(Some(&[event]), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let r = unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
         if r == WAIT_OBJECT_0 {
             return true;
         }
-        if r.0 == WAIT_OBJECT_0.0 + 1 {
+        if gone.is_some() && r.0 == WAIT_OBJECT_0.0 + 1 {
+            return false;
+        }
+        if r.0 == messages {
             let mut msg = MSG::default();
             unsafe {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -168,6 +226,48 @@ fn client_image(pipe: HANDLE) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
 }
 
+/// The Microsoft Store edition's package family: the package's name and the hash of the publisher Partner Center gave it
+/// (`CN=DB74A1A4-2231-4AE9-B7B8-219A71D703EF`, scripts/msix-pack.ps1). Windows gives a process its package identity at start; a
+/// program outside the package cannot take it.
+const STORE_FAMILY: &str = "GelenMedya.rustyfiles_3p6vatfpyx9c6";
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetPackageFamilyName(process: HANDLE, len: *mut u32, name: *mut u16) -> i32;
+}
+
+/// The package family of the process at the other end of `pipe`; `None` for a program that runs outside a package.
+fn client_family(pipe: HANDLE) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut pid = 0u32;
+    unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) }.ok()?;
+    let h = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+    let mut buf = vec![0u16; 256];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` holds `len` u16s; the call writes at most that many and says how many it wrote
+    if unsafe { GetPackageFamilyName(h.0, &mut len, buf.as_mut_ptr()) } != 0 || len == 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..(len as usize - 1).min(buf.len())]))
+}
+
+/// Whether the sidecar names the Microsoft Store edition's launcher (`%LOCALAPPDATA%\rustyfiles\store\rustyfiles-open.exe`, made by
+/// rf_win::package::store_launcher). Pure.
+fn is_store_launcher(exe: &std::path::Path) -> bool {
+    exe.to_string_lossy().to_lowercase().replace('/', "\\").ends_with(r"\rustyfiles\store\rustyfiles-open.exe")
+}
+
+/// Who may answer. For the Microsoft Store edition only a process of its own package (its package family, which Windows assigns):
+/// its paths are all in folders the user can write, so a path alone proves nothing there (Store certification, 2026-12-30). For the
+/// GitHub edition the program the sidecar names, or the Store edition's program. Pure.
+fn may_answer(store: bool, exe: &std::path::Path, img: &std::path::Path, family: Option<&str>) -> bool {
+    let store_process = family.is_some_and(|f| f.eq_ignore_ascii_case(STORE_FAMILY)) && store_package_exe(img);
+    if store {
+        return store_process;
+    }
+    same_file(img, exe) || store_process
+}
+
 /// Whether two paths name one file. Each is resolved first: Windows gives the client's image with every junction resolved, while the
 /// sidecar file keeps the path rustyfiles was started from, and a Scoop install starts it through `scoop\apps\rustyfiles\current`, a
 /// junction to the version's folder, so the two spellings never matched and every app got Windows' own dialog (issue 2173).
@@ -235,7 +335,7 @@ mod tests {
                     answer(&name);
                 }
             });
-            let got = super::converse(pipe.0, event.0, &Request::default(), |_| true).expect("the picker's answer");
+            let got = super::converse(pipe.0, event.0, &Request::default(), None, |_, _| true).expect("the picker's answer");
             assert!(got.ok && got.paths.len() == 1, "{visitors} before the picker");
             picker.join().unwrap();
         }
@@ -251,7 +351,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             drop(f);
         });
-        assert!(super::converse(pipe.0, event.0, &Request::default(), |_| false).is_none());
+        assert!(super::converse(pipe.0, event.0, &Request::default(), None, |_, _| false).is_none());
         other.join().unwrap();
     }
 
@@ -266,6 +366,25 @@ mod tests {
         assert!(!super::store_package_exe(&pf.join(r"WindowsApps\Other.app_1.0.0.0_x64__x\rustyfiles.exe")));
         assert!(!super::store_package_exe(&pf.join(r"WindowsApps\GelenMedya.rustyfiles_1.3.0.0_x64__3p6vatfpyx9c6\other.exe")));
         assert!(!super::store_package_exe(std::path::Path::new(r"C:\Users\x\AppData\Local\WindowsApps\GelenMedya.rustyfiles_1\rustyfiles.exe")));
+    }
+
+    /// The Store edition's sidecar makes only a process of our package family the answerer; another family, none, or a path alone is
+    /// refused. The GitHub edition keeps taking the program its sidecar names.
+    #[test]
+    fn the_store_edition_is_answered_only_by_its_own_package() {
+        let pf = std::path::PathBuf::from(std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).unwrap());
+        let ours = pf.join(r"WindowsApps\GelenMedya.rustyfiles_1.3.6.0_x64__3p6vatfpyx9c6\rustyfiles.exe");
+        let launcher = std::path::Path::new(r"C:\Users\x\AppData\Local\rustyfiles\store\rustyfiles-open.exe");
+        assert!(super::is_store_launcher(launcher));
+        assert!(!super::is_store_launcher(std::path::Path::new(r"C:\Users\x\AppData\Local\rustyfiles\current\rustyfiles.exe")));
+        assert!(super::may_answer(true, launcher, &ours, Some(super::STORE_FAMILY)));
+        assert!(!super::may_answer(true, launcher, &ours, None), "the right path without the package identity");
+        assert!(!super::may_answer(true, launcher, &ours, Some("GelenMedya.rustyfiles_otherpublisher")));
+        assert!(!super::may_answer(true, launcher, launcher, None), "the launcher's own path is no answerer");
+        let github = std::path::Path::new(r"C:\Windows\notepad.exe");
+        assert!(super::may_answer(false, github, github, None));
+        assert!(super::may_answer(false, github, &ours, Some(super::STORE_FAMILY)));
+        assert!(!super::may_answer(false, github, &ours, None));
     }
 
     #[test]
@@ -294,14 +413,17 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
     let name = format!(r"\\.\pipe\rustyfiles-pick-{}-{}-{}", unsafe { GetCurrentProcessId() }, N.fetch_add(1, Ordering::Relaxed), unguessable());
     // next to the DLL (a dev build), or where the sidecar file says (the registered copy)
     let dir = own_dir()?;
-    let exe = Some(dir.join("rustyfiles.exe"))
-        .filter(|p| p.exists())
-        .or_else(|| std::fs::read_to_string(dir.join("rustyfiles-exe.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|p| p.exists()));
+    let sidecar = std::fs::read_to_string(dir.join("rustyfiles-exe.txt")).ok().map(|s| PathBuf::from(s.trim())).filter(|p| p.exists());
+    // the Store edition's sidecar decides alone: a rustyfiles.exe put beside the DLL is never preferred to it
+    let store = sidecar.as_deref().is_some_and(is_store_launcher);
+    let exe = if store { sidecar } else { Some(dir.join("rustyfiles.exe")).filter(|p| p.exists()).or(sidecar) };
     let Some(exe) = exe else {
         crate::log(&format!("pick: no rustyfiles.exe found from {}", dir.display()));
         return None;
     };
     unsafe {
+        // only this user and the system may open the pipe (Windows' default would let any account of the PC read from it)
+        let access = PipeAccess::for_this_user();
         let pipe = Handle(
             // (the first and only instance of the name, and not from another PC)
             CreateNamedPipeW(
@@ -312,24 +434,32 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
                 64 << 10,
                 64 << 10,
                 0,
-                None,
+                access.as_ref().map(|a| &a.attributes as *const _),
             ),
         );
+        drop(access);
         if pipe.0.is_invalid() {
             return None;
         }
         let event = Handle(CreateEventW(None, true, false, None).ok()?);
         // rustyfiles' window has to come to the front over this app
         let _ = AllowSetForegroundWindow(ASFW_ANY);
-        if let Err(e) = std::process::Command::new(&exe).args(["--pick", &name]).spawn() {
-            crate::log(&format!("pick: can't start {}: {e}", exe.display()));
-            return None;
-        }
+        let child = match std::process::Command::new(&exe).args(["--pick", &name]).spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                crate::log(&format!("pick: can't start {}: {e}", exe.display()));
+                return None;
+            }
+        };
+        use std::os::windows::io::AsRawHandle;
+        let child_handle = HANDLE(child.as_raw_handle());
 
         let _ = owner;
         // only rustyfiles itself may answer (a private security report: another program that connected first could hand the app a
         // forged answer)
-        converse(pipe.0, event.0, req, |img| same_file(img, &exe) || store_package_exe(img))
+        let answer = converse(pipe.0, event.0, req, Some(child_handle), |img, family| may_answer(store, &exe, img, family));
+        drop(child);
+        answer
     }
 }
 
@@ -340,17 +470,18 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
 /// path exists does that to a pipe, and the path stands on a command line where anything that looks at new processes finds it. The
 /// request was then written to nobody and every app got Windows' own dialog. The pipe is made free again and the picker, which is
 /// still on its way, takes it.
-fn converse(pipe: HANDLE, event: HANDLE, req: &Request, ours: impl Fn(&std::path::Path) -> bool) -> Option<Response> {
+fn converse(pipe: HANDLE, event: HANDLE, req: &Request, child: Option<HANDLE>, ours: impl Fn(&std::path::Path, Option<&str>) -> bool) -> Option<Response> {
     let mut message = Vec::new();
     crate::proto::write_msg(&mut message, req).ok()?;
     let mut deadline = Instant::now() + CONNECT_TIMEOUT;
     loop {
-        if !connect(pipe, event, deadline.saturating_duration_since(Instant::now())) {
+        if !connect(pipe, event, deadline.saturating_duration_since(Instant::now()), child) {
             return None;
         }
         let connected = Instant::now();
+        let family = client_family(pipe);
         match client_image(pipe) {
-            Some(img) if ours(&img) => {}
+            Some(img) if ours(&img, family.as_deref()) => {}
             other => {
                 crate::log(&format!("pick: the pipe's other end is not rustyfiles ({:?}); Windows' dialog instead", other));
                 return None;
@@ -380,13 +511,15 @@ fn converse(pipe: HANDLE, event: HANDLE, req: &Request, ours: impl Fn(&std::path
 
 /// Waits until a client has opened `pipe`, dispatching the thread's messages meanwhile. False when none came within `limit`, or the
 /// app quits.
-fn connect(pipe: HANDLE, event: HANDLE, limit: Duration) -> bool {
+fn connect(pipe: HANDLE, event: HANDLE, limit: Duration, child: Option<HANDLE>) -> bool {
     let mut ov = OVERLAPPED { hEvent: event, ..Default::default() };
     match unsafe { ConnectNamedPipe(pipe, Some(&mut ov)) } {
         Ok(()) => true,
         Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => true,
         Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
-            let came = pump_until(event, Some(limit));
+            // (and not longer than the program started for it lives: after the Store edition was uninstalled its launcher puts the
+            // registrations back and ends, and Windows' dialog then comes in a few seconds rather than after the whole timeout)
+            let came = pump_until_or(event, child, Some(limit));
             if !came {
                 crate::log("pick: rustyfiles didn't connect");
                 // (the connect still holds `ov` on this stack, see `abandon`)

@@ -598,7 +598,8 @@ fn store_leaves_something() -> bool {
     let autohide = crate::settings::path().and_then(|p| p.parent().map(|d| d.join(rf_win::taskbar_autohide::NOTE_FILE))).is_some_and(|n| n.exists());
     rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES)
         || rf_win::dialog_reg::any_ours(rf_win::dialog_reg::CLASSES)
-        || rf_win::dialogs::starts_with_windows()
+        || rf_win::dialogs::starts_with_windows_as("rustyfiles")
+        || rf_win::dialogs::starts_with_windows_as("DirectLook")
         || autohide
         || helper
         || crate::addons::root().is_some_and(|r| r.exists())
@@ -1807,7 +1808,7 @@ pub fn main() {
     // The start at sign-in: the dock first, before anything of the app's own is prepared (see `dock::control::start_early`). One
     // line in the log says how long after Explorer this process came, so that a slow sign-in can be read from the log afterwards.
     // Not for a test copy that runs beside the real app.
-    if std::env::args().nth(1).as_deref() == Some(background::START_ARG) && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() {
+    if background::started_at_sign_in() && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() {
         let age = rf_win::process_age_ms();
         let started = dock::control::start_early(&settings::Settings::load());
         let after_explorer = rf_win::explorer_age_ms().map(|e| e.saturating_sub(rf_win::process_age_ms()));
@@ -1866,7 +1867,7 @@ pub fn main() {
     // `--no-window`: the main app with no window, started by the dock so that its search has the file index (see search_pipe)
     let no_window = std::env::args().nth(1).as_deref() == Some(search_pipe::START_ARG);
     // the start at sign-in: no window (see background::START_ARG)
-    let background_start = std::env::args().nth(1).as_deref() == Some(background::START_ARG);
+    let background_start = background::started_at_sign_in();
     if bar_preview || dock {
         quick_search::disable_hotkey();
     }
@@ -2087,6 +2088,12 @@ pub fn main() {
         // (rf_win::package::sync_uninstall_check, notes/design/2026-12-16-store-uninstall-safety.md)
         if registers && rf_win::package::is_packaged() {
             rf_win::package::sync_uninstall_check(store_leaves_something());
+            // and again each minute: a switch turned on after the start (the dialogs, the Dock's auto-hide, an add-on) must arm the
+            // check before an uninstall that may come without another start of the app (Store certification, 2026-12-30)
+            let _ = std::thread::Builder::new().name("store-uninstall-check".into()).spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                rf_win::package::sync_uninstall_check(store_leaves_something());
+            });
         }
     });
 

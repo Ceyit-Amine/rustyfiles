@@ -800,8 +800,26 @@ fn proxy_url(server: &str) -> Option<String> {
 
 /// Reads the list (blocking: call it off the UI thread).
 pub fn fetch_manifest() -> Result<Manifest, String> {
-    let from = std::env::var("RUSTYFILES_ADDONS_MANIFEST").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| MANIFEST_URL.to_string());
-    serde_json::from_slice(&read_source(&from)?).map_err(|e| e.to_string())
+    let packaged = rf_win::package::is_packaged();
+    // (the Store edition reads only our own list: no variable may point it elsewhere)
+    let from = std::env::var("RUSTYFILES_ADDONS_MANIFEST").ok().filter(|s| !s.is_empty() && !packaged).unwrap_or_else(|| MANIFEST_URL.to_string());
+    let mut list: Manifest = serde_json::from_slice(&read_source(&from)?).map_err(|e| e.to_string())?;
+    list.addons = for_this_edition(list.addons, packaged);
+    Ok(list)
+}
+
+/// The add-ons this edition offers. The Microsoft Store edition offers only rustyfiles' own (the user's decision of 2026-12-30, for
+/// Store certification, policy 10.2.2): no community add-on, and only files fetched over HTTPS. The GitHub edition offers the whole list.
+pub fn for_this_edition(addons: Vec<AddonInfo>, packaged: bool) -> Vec<AddonInfo> {
+    if !packaged {
+        return addons;
+    }
+    addons
+        .into_iter()
+        // (strictly "rustyfiles": Maker::parse counts an unknown word as ours, which is right for the badge but not for this)
+        .filter(|a| a.by.as_deref().is_some_and(|b| b.trim().eq_ignore_ascii_case("rustyfiles")))
+        .filter(|a| !a.files.is_empty() && a.files.values().all(|f| f.url.starts_with("https://")))
+        .collect()
 }
 
 /// The bytes of a list (a URL, or for testing a file path), at most 1 MB. Blocking. Shared with the themes list.
@@ -1645,6 +1663,25 @@ mod tests {
         .unwrap();
         assert!(!m.addons[0].experimental, "an add-on that does not say so is not experimental");
         assert!(m.addons[1].experimental);
+    }
+
+    /// The Store edition offers only add-ons the list names as rustyfiles' own, with files over HTTPS; the GitHub edition offers all.
+    #[test]
+    fn the_store_edition_offers_only_our_own_addons() {
+        let m: Manifest = serde_json::from_str(
+            r#"{"addons":[{"id":"a","name":"A","version":"1.0.0","license":"MIT","source":"s","by":"rustyfiles",
+                            "files":{"x64":{"url":"https://github.com/gelenmedya/a.zip","sha256":"00"}}},
+                          {"id":"b","name":"B","version":"1.0.0","license":"MIT","source":"s","by":"community",
+                            "files":{"x64":{"url":"https://github.com/someone/b.zip","sha256":"00"}}},
+                          {"id":"c","name":"C","version":"1.0.0","license":"MIT","source":"s",
+                            "files":{"x64":{"url":"https://github.com/someone/c.zip","sha256":"00"}}},
+                          {"id":"d","name":"D","version":"1.0.0","license":"MIT","source":"s","by":"rustyfiles",
+                            "files":{"x64":{"url":"http://example.com/d.zip","sha256":"00"}}}]}"#,
+        )
+        .unwrap();
+        let ids = |v: Vec<AddonInfo>| v.into_iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(for_this_edition(m.addons.clone(), false)), ["a", "b", "c", "d"]);
+        assert_eq!(ids(for_this_edition(m.addons, true)), ["a"], "no community, no unsaid maker, no plain http");
     }
 
     /// The badge: a list that does not say who made an add-on means rustyfiles; "community" is read in any case; the author is kept.

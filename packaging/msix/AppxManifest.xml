@@ -15,25 +15,22 @@
   What Windows is given to start is the launcher outside the package (rustyfiles-open.exe, crates/rf-launcher/src/open.rs): an
   uninstall runs none of our code, and the launcher puts everything back the first time Windows starts it after the package is gone
   (notes/design/2026-12-16-store-uninstall-safety.md). The Windows shell switch is hidden in this edition.
-  Windows 10 has no per-location lists: it reads the two desktop6 switches in Properties instead (nothing virtualized there).
+  Windows 11 only (MinVersion 22000): Windows 10 has no per-location lists, and the desktop6 switches it would read instead turn
+  virtualization off as a whole and are meant for certain games only (Microsoft's desktop6 page; Store certification, 2026-12-30).
+  Windows 10 keeps the GitHub edition.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
-  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap3 desktop desktop6 virtualization rescap">
+  IgnorableNamespaces="uap uap3 desktop virtualization rescap">
 
   <Identity Name="{{NAME}}" Publisher="{{PUBLISHER}}" Version="{{VERSION}}" ProcessorArchitecture="{{ARCH}}" />
 
   <Properties>
-    <!-- Windows 10 does not know the lists below and reads these two instead (Microsoft's documented fallback, flexible-virtualization);
-         Windows 11 takes the lists and ignores these -->
-    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
-    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
     <DisplayName>rustyfiles</DisplayName>
     <PublisherDisplayName>{{PUBLISHER_DISPLAY}}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
@@ -41,6 +38,7 @@
       <virtualization:ExcludedKeys>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Folder\shell</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Directory\shell</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Drive\shell</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\shell</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell</virtualization:ExcludedKey>
@@ -65,6 +63,7 @@
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\Fonts</virtualization:ExcludedKey>
         <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers</virtualization:ExcludedKey>
@@ -90,7 +89,7 @@
   </Properties>
 
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
 
   <Resources>
@@ -162,6 +161,11 @@
             <desktop:ExecutionAlias Alias="rustyfiles.exe" />
           </uap3:AppExecutionAlias>
         </uap3:Extension>
+        <!-- Start with Windows (off until the user turns it on in Settings): the package's own startup task, which Windows removes
+             with the package and shows in Settings > Apps > Startup (rf-win dialogs.rs STARTUP_TASK_ID) -->
+        <desktop:Extension Category="windows.startupTask" Executable="rustyfiles.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="rustyfilesStartup" Enabled="false" DisplayName="rustyfiles" />
+        </desktop:Extension>
       </Extensions>
     </Application>
   </Applications>

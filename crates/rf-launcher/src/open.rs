@@ -134,11 +134,22 @@ fn undo_everything(local: &Path) {
     if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
         taskbar_back(&roaming.join("rustyfiles"));
     }
+    // the copies of the Open/Save dialog DLL (registrations of ours are gone above; a copy still loaded by a running program stays
+    // until that program ends, and is not used again). Not while any registration still points into the folder: a portable copy
+    // shares it, and a registration naming a missing DLL breaks every program's dialog (issue 82).
+    let still_used = |dir: &Path| {
+        let dir = dir.to_string_lossy().to_lowercase();
+        dialog_reg::registered_paths(dialog_reg::CLASSES).iter().any(|p| p.to_lowercase().starts_with(&dir))
+    };
+    for dir in [local.join("rustyfiles-dialog"), local.join(r"rustyfiles\dialog")] {
+        if !still_used(&dir) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
     // the add-ons: HyperDownload's browser and "Open with" entries go while its program is there, then the add-ons' folder and
     // their Start menu entries
     addons_away(local);
-    // the helper for the jobs that need administrator rights: Windows asks once more, as it did when it was set up
-    helper_away();
+    // (no administrator helper: the Store edition never sets one up, rf-app admin_helper::offered, so nothing here asks for the rights)
 }
 
 /// Whether `text` (a registry command, a task's definition, a sidecar file) names this launcher, the app execution alias or the
@@ -167,6 +178,11 @@ fn undo_default_fm(classes: &str, me: &Path) {
     let explore = default_fm_undo::verb_command(classes, r"Folder\shell\explore").unwrap_or_default();
     if ours(&open, me) || ours(&explore, me) {
         let _ = default_fm_undo::disable(classes);
+    }
+    // the archive registration on its own too: another program may have taken the folder verb since, which kept it here before
+    let archive = default_fm_undo::verb_command(classes, &format!(r"{}\shell\open", default_fm_undo::PROGID)).unwrap_or_default();
+    if ours(&archive, me) {
+        default_fm_undo::unregister_app(classes);
     }
     // "Open in rustyfiles" in Explorer's menu
     let entry = default_fm_undo::verb_command(classes, &format!(r"Directory\shell\{}", default_fm_undo::MENU_VERB)).unwrap_or_default();
@@ -244,6 +260,8 @@ fn addons_away(local: &Path) {
     for browser in HOSTS {
         let _ = windows_registry::CURRENT_USER.remove_tree(format!(r"Software\{browser}\NativeMessagingHosts\com.gelenmedya.hyperdownload"));
     }
+    // add-ons still running from the folder are ended first: their open files would keep it from going
+    end_programs_under(&root);
     if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
         let programs = roaming.join(r"Microsoft\Windows\Start Menu\Programs");
         for lnk in ["inalterm.lnk", "HyperTask.lnk", "RustyWallpaper.lnk", "Atonacht.lnk"] {
@@ -253,25 +271,31 @@ fn addons_away(local: &Path) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-fn helper_away() {
-    let Some(pf) = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")) else { return };
-    let helper = PathBuf::from(pf).join(r"rustyfiles-helper\rustyfiles-elevated.exe");
-    let Some(sid) = user_sid().filter(|_| helper.exists()) else { return };
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    use windows::core::{HSTRING, w};
-    let file = HSTRING::from(helper.as_os_str());
-    let params = HSTRING::from(format!("uninstall --user {sid}"));
-    // Windows' own prompt (UAC); a "no" leaves the helper, which starts only when rustyfiles asks for it
-    unsafe { ShellExecuteW(None, w!("runas"), &file, &params, None, SW_HIDE) };
-}
-
-/// The user's SID ("S-1-5-21-..."), as `whoami` prints it: the helper's task carries it in its name.
-fn user_sid() -> Option<String> {
-    let out = Command::new(windows_dir().join(r"System32\whoami.exe")).args(["/user", "/fo", "csv", "/nh"]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let sid = text.trim().rsplit(',').next()?.trim().trim_matches('"').to_string();
-    sid.starts_with("S-1-").then_some(sid)
+/// Ends the processes of this user whose program is under `root` (only those: their image path is checked one by one).
+fn end_programs_under(root: &Path) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess};
+    let prefix = format!("{}\\", root.display()).to_lowercase();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, e.th32ProcessID) {
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok()
+                    && String::from_utf16_lossy(&buf[..len as usize]).to_lowercase().starts_with(&prefix)
+                {
+                    let _ = TerminateProcess(h, 1);
+                }
+                let _ = CloseHandle(h);
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
 }
 
 fn tell_the_user() {

@@ -191,6 +191,12 @@ pub fn exe() -> Option<PathBuf> {
 /// else the program itself with `--directlook` (Linux, a build without the stub).
 pub fn start_with_windows_command() -> Option<(PathBuf, Vec<&'static str>)> {
     let me = std::env::current_exe().ok()?;
+    // The Microsoft Store edition: the launcher outside the package (it passes the arguments on to the app, survives the package's
+    // versioned folder changing at each update, and takes the entry away after an uninstall: rf-launcher/src/open.rs)
+    #[cfg(windows)]
+    if rf_win::package::is_packaged() {
+        return Some((rf_win::package::launch_path(&me), vec![super::app::DISPATCH_ARG, "--background"]));
+    }
     let stub = me.with_file_name(format!("directlook{}", std::env::consts::EXE_SUFFIX));
     if cfg!(windows) && stub.exists() {
         return Some((stub, vec!["--background"]));
