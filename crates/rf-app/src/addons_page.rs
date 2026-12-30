@@ -406,7 +406,7 @@ pub(crate) fn show_card(id: &str, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The search boxes of the add-ons and of the themes, made on first need (called by the settings page, which has the window).
+/// The search box of the add-ons, made on first need (called by the settings page, which has the window).
 pub fn ensure_search(window: &mut Window, cx: &mut App) {
     ensure_addon_search(window, cx);
     if let Some(id) = state(cx).wanted.take()
@@ -414,6 +414,10 @@ pub fn ensure_search(window: &mut Window, cx: &mut App) {
     {
         search.update(cx, |s, cx| s.set_value(id, window, cx));
     }
+}
+
+/// The search box of the themes, as [`ensure_search`].
+pub fn ensure_theme_search(window: &mut Window, cx: &mut App) {
     if state(cx).theme_search.is_some() {
         return;
     }
@@ -2273,7 +2277,7 @@ fn remove_theme(id: String, cx: &mut App) {
 }
 
 /// The search box and the Dark / Light / All choice over the store's themes.
-fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: ThemeFilter) -> AnyElement {
+fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: ThemeFilter, count: String) -> AnyElement {
     let chip = |id: &'static str, label: &str, me: ThemeFilter| {
         chip(p, id, label, filter == me).on_click(move |_, _, cx| {
             let st = state(cx);
@@ -2298,10 +2302,30 @@ fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: Theme
                 .child(chip("themes-dark", t!("Koyu"), ThemeFilter::Dark))
                 .child(chip("themes-light", t!("Aydınlık"), ThemeFilter::Light)),
         )
+        .child(div().flex_1())
+        .child(div().text_xs().text_color(p.text_secondary).child(count))
         .into_any_element()
 }
 
-/// The Themes part of the page.
+/// Appearance › Themes: the store's themes, and the folder for one's own.
+pub fn themes_page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
+    let mut out = vec![crate::settings_view::link_row(p, "open-themes", L::FolderOpen, t!("Tema klasörlerini aç"), None, |_, _| {
+        if let Some(d) = crate::themes::dir() {
+            std::thread::spawn(move || {
+                let _ = std::fs::create_dir_all(&d);
+                let _ = rf_win::shell::open(&d);
+            });
+        }
+    })];
+    // (Settings' search reads every page: it must not fetch the list)
+    if !crate::settings_view::collecting() {
+        let cols = columns(cx);
+        out.extend(themes_section(p, cols, cx));
+    }
+    out
+}
+
+/// The store's themes.
 fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).themes.is_none() {
         load_themes(cx);
@@ -2310,11 +2334,9 @@ fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
     let mut out = Vec::new();
     match list {
         None => {
-            out.push(heading(p, t!("Temalar"), None));
             out.push(notice(p, L::LoaderCircle, t!("Tema listesi okunuyor…"), None, None));
         }
         Some(Err(e)) => {
-            out.push(heading(p, t!("Temalar"), None));
             out.push(notice(
                 p,
                 L::CircleAlert,
@@ -2348,16 +2370,11 @@ fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
                 let (installed, applied) = &state(cx).theme_first;
                 installed_first(&list.themes, hits, installed, applied)
             };
-            let note = match total {
-                0 => None,
-                n if hits.len() == n => Some(n.to_string()),
-                n => Some(format!("{} / {n}", hits.len())),
-            };
-            out.push(heading(p, t!("Temalar"), note));
+            let count = if hits.len() == total { total.to_string() } else { format!("{} / {total}", hits.len()) };
             if list.themes.is_empty() {
-                out.push(notice(p, L::Palette, t!("Şu an kurulabilecek bir tema yok."), Some(t!("Kendi temanızı Ayarlar › Görünüm › Tema klasörü'nden de kullanabilirsiniz.")), None));
+                out.push(notice(p, L::Palette, t!("Şu an kurulabilecek bir tema yok."), Some(t!("Kendi temanızı tema klasörüne koyup Tema ve renkler sayfasından seçebilirsiniz.")), None));
             } else {
-                out.push(theme_toolbar(p, search.as_ref(), filter));
+                out.push(theme_toolbar(p, search.as_ref(), filter, count));
                 if hits.is_empty() {
                     out.push(notice(p, L::SearchX, t!("Eşleşen tema yok"), Some(t!("Başka bir ad ya da yapımcı yazın, ya da süzgeci Tümü yapın.")), None));
                 } else {
@@ -2434,7 +2451,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     out
 }
 
-/// The add-on store: what add-ons are, the list read from the web, each add-on a row, and the themes.
+/// The add-on store: what add-ons are, the list read from the web, and each add-on a row.
 fn store(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).manifest.is_none() {
         load(cx);
@@ -2552,8 +2569,8 @@ fn store(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if !rows.is_empty() {
         out.push(v_flex().w_full().gap_2().children(rows).into_any_element());
     }
-    let cols = columns(cx);
-    out.extend(themes_section(p, cols, cx));
+    // (they were at the end of this page until they got their own)
+    out.push(crate::settings_view::go_row(p, "to-themes", L::Paintbrush, t!("Tema mı arıyorsunuz?"), Some(t!("Temalar artık Görünüm › Temalar sayfasında")), crate::settings_nav::Sub::AppearanceThemes));
     out
 }
 

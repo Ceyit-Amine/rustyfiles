@@ -38,6 +38,7 @@ use crate::places::recent_filter::Rules;
 pub enum Page {
     General,
     Appearance,
+    Themes,
     Dock,
     Desktop,
     Layout,
@@ -55,9 +56,10 @@ pub enum Page {
     About,
 }
 
-const PAGES: [(Page, L, &str); 17] = [
+const PAGES: [(Page, L, &str); 18] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
+    (Page::Themes, L::Paintbrush, "Temalar"),
     (Page::Dock, L::PanelBottom, "Dock"),
     (Page::Desktop, L::Monitor, "Masaüstü"),
     (Page::Layout, L::LayoutGrid, "Sayfa düzeni"),
@@ -829,6 +831,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
     match page {
         Page::General => general(p, s, cx),
         Page::Appearance => appearance(p, s, cx),
+        Page::Themes => crate::addons_page::themes_page(p, cx),
         Page::Dock => {
             let s = &*crate::dock_page::as_the_dock_is(s);
             let size = crate::dock::size_slider::control(p, s, cx);
@@ -2024,7 +2027,16 @@ fn group_heading(p: &Palette, title: &str) -> AnyElement {
     typography::LABEL.apply(div()).pt_5().pb(space::XS).text_color(p.text).child(title.to_string()).into_any_element()
 }
 
-fn link_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&str>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+pub(crate) fn link_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&str>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    pressed_row(p, id, icon, title, desc, L::SquareArrowOutUpRight, run)
+}
+
+/// A row that opens another page of Settings.
+pub(crate) fn go_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&str>, to: Sub) -> AnyElement {
+    pressed_row(p, id, icon, title, desc, L::ChevronRight, move |_, cx| open_place(Place::sub(to), cx))
+}
+
+fn pressed_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&str>, mark: L, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     shell(p)
         .id(id)
         .hover(|s| s.bg(p.pressed))
@@ -2034,7 +2046,7 @@ fn link_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&s
             icon,
             title.to_string().into(),
             desc.map(|d| d.to_string().into()),
-            Some(Icon::new(L::SquareArrowOutUpRight).size(icon::SM).text_color(p.text_secondary).into_any_element()),
+            Some(Icon::new(mark).size(icon::SM).text_color(p.text_secondary).into_any_element()),
         ))
         .into_any_element()
 }
@@ -2079,8 +2091,11 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     let page = at.sub.and_then(old_page_of);
     PAGE_SCROLL.with(|h| *h.borrow_mut() = Some(scroll.clone()));
     if page == Some(Page::Addons) {
-        // (the store's theme search is an input, which needs the window)
+        // (the store's search is an input, which needs the window)
         crate::addons_page::ensure_search(window, cx);
+    }
+    if page == Some(Page::Themes) {
+        crate::addons_page::ensure_theme_search(window, cx);
     }
     if at.sub == Some(Sub::Shortcuts) && ui(cx).shortcut_box.is_none() {
         // (the shortcut list's filter box is an input too)
@@ -5839,14 +5854,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Açıkken, seçili tema klasöründeki icons\\folder-empty simgesi boş yerel klasörlerde kullanılır.")),
         sw("theme-empty-folder-icon", p, s.theme_empty_folder_icon, |s, v| s.theme_empty_folder_icon = v),
     )));
-    v.push((ag(AppearanceGroup::Theme), link_row(p, "open-themes", L::FolderOpen, t!("Tema klasörlerini aç"), None, |_, _| {
-        if let Some(d) = crate::themes::dir() {
-            let _ = std::fs::create_dir_all(&d);
-            std::thread::spawn(move || {
-                let _ = rf_win::shell::open(&d);
-            });
-        }
-    })));
+    // (the store's themes, and the folder of one's own, have a page to themselves)
+    v.push((ag(AppearanceGroup::Theme), go_row(p, "more-themes", L::Paintbrush, t!("Daha fazla tema"), Some(t!("Temalar sayfasında hazır bir tema arayın ve kurun")), Sub::AppearanceThemes)));
     // font (issue 45: any font installed on this PC, like macOS SettingsAppearance)
     let current_font = s.font.clone().unwrap_or_default();
     let font_label = if current_font.is_empty() { t!("Varsayılan").to_string() } else { current_font.clone() };

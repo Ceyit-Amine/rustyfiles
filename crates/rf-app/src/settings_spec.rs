@@ -30,6 +30,8 @@ pub(crate) enum Page {
     WindowsStartup,
     WindowsDialogs,
     AppearanceTheme,
+    /// The store's themes: no setting of its own (which theme is on is `theme_folder`, on Theme and colours).
+    AppearanceThemes,
     AppearanceGlass,
     AppearanceText,
     AppearanceWindow,
@@ -89,10 +91,10 @@ pub(crate) enum Page {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Page {
-    pub(crate) const ALL: [Page; 60] = [
+    pub(crate) const ALL: [Page; 61] = [
         Page::Overview,
         Page::WindowsExplorer, Page::WindowsStartup, Page::WindowsDialogs,
-        Page::AppearanceTheme, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
+        Page::AppearanceTheme, Page::AppearanceThemes, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
         Page::AppearanceSidebar, Page::AppearanceHome, Page::AppearanceDecorations,
         Page::Dock, Page::DockLook, Page::DockStart, Page::DockApps, Page::DockTray, Page::DockAltTab, Page::DockDesktop,
         Page::FilesView, Page::FilesLayout, Page::FilesBehaviour, Page::FilesDelete, Page::FilesCopy, Page::FilesArchives,
@@ -118,6 +120,7 @@ impl Page {
             Page::WindowsStartup => "windows/startup",
             Page::WindowsDialogs => "windows/dialogs",
             Page::AppearanceTheme => "appearance/theme",
+            Page::AppearanceThemes => "appearance/themes",
             Page::AppearanceGlass => "appearance/glass",
             Page::AppearanceText => "appearance/text",
             Page::AppearanceWindow => "appearance/window",
