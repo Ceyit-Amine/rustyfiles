@@ -57,11 +57,7 @@ impl LineDiff {
 /// The lines of a text: split at `\n`, a `\r` before it dropped (a file saved on Windows and the
 /// same one saved elsewhere have the same lines), no empty last line after a final line break.
 pub fn split_lines(text: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
-    if text.ends_with('\n') || text.is_empty() {
-        lines.pop();
-    }
-    lines
+    text.lines().collect()
 }
 
 /// One step of an edit script, as line numbers.
@@ -386,6 +382,12 @@ mod tests {
 
     fn kinds(d: &LineDiff) -> Vec<RowKind> {
         d.rows.iter().map(|r| r.kind).collect()
+    }
+
+    #[test]
+    fn a_carriage_return_without_a_newline_is_part_of_the_text() {
+        assert_eq!(split_lines("a\r"), ["a\r"]);
+        assert_eq!(copy("a\nb\r", "x\nb\r", 0, Side::Left).unwrap(), "a\nb\r");
     }
 
     #[test]
